@@ -6,3 +6,13 @@ services:
         ports:
             - "6379:6379"
         restart: always
+    rabbitmq:
+        image: rabbitmq:3-management-alpine
+        container_name: nexevent-rabbitmq
+        ports:
+            - "5672:5672"
+            - "15672:15672"
+        environment:
+            RABBITMQ_DEFAULT_USER: guest
+            RABBITMQ_DEFAULT_PASS: guest
+        restart: always
