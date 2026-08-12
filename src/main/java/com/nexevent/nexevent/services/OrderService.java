@@ -18,10 +18,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
+import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -33,18 +30,21 @@ public class OrderService {
     private final TicketTypeRepository ticketTypeRepository;
     private final UserRepository userRepository;
     private final TicketService ticketService;
+    private final TicketInventoryService ticketInventoryService;
     public OrderService(OrderRepository orderRepository,
                         RedisTemplate<String, String> redisTemplate,
                         OrderItemRepository orderItemRepository,
                         TicketTypeRepository ticketTypeRepository,
                         UserRepository userRepository,
-                        TicketService ticketService) {
+                        TicketService ticketService,
+                        TicketInventoryService ticketInventoryService) {
         this.orderRepository = orderRepository;
         this.redisTemplate = redisTemplate;
         this.orderItemRepository = orderItemRepository;
         this.ticketTypeRepository = ticketTypeRepository;
         this.userRepository = userRepository;
         this.ticketService = ticketService;
+        this.ticketInventoryService = ticketInventoryService;
     }
     @Value("${nexevent.order.max-ticket-per-order}")
     private int MAX_TICKET_PER_ORDER;
@@ -170,16 +170,7 @@ public class OrderService {
         }
         order.setStatus(OrderStatus.CANCELLED);
         List<OrderItem> orderItems = orderItemRepository.findByOrderIdWithTicketType(id);
-        for (OrderItem orderItem : orderItems) {
-            TicketType ticketType = orderItem.getTicketType();
-            int currentSold = ticketType.getSoldQuantity() == null ? 0 : ticketType.getSoldQuantity();
-            // Trả lại số lượng đã bán cho Loại vé
-            ticketType.setSoldQuantity(currentSold - orderItem.getQuantity());
-            // Nếu loại vé đó SOLD_OUT thì chuyển lại thành AVAILABLE
-            if (ticketType.getStatus() == StatusTicketType.SOLD_OUT){
-                ticketType.setStatus(StatusTicketType.AVAILABLE);
-            }
-        }
+        ticketInventoryService.restockTicketTypes(orderItems);
         orderRepository.save(order);
     }
     @Transactional

@@ -8,6 +8,7 @@ import com.nexevent.nexevent.domains.enums.OrderStatus;
 import com.nexevent.nexevent.domains.enums.StatusTicketType;
 import com.nexevent.nexevent.repositories.OrderItemRepository;
 import com.nexevent.nexevent.repositories.OrderRepository;
+import com.nexevent.nexevent.services.TicketInventoryService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -22,10 +23,13 @@ import java.util.List;
 public class OrderCleanupTask {
     private final OrderRepository orderRepository;
     private final OrderItemRepository orderItemRepository;
+    private final TicketInventoryService ticketInventoryService;
     public OrderCleanupTask(OrderRepository orderRepository,
-                            OrderItemRepository orderItemRepository){
+                            OrderItemRepository orderItemRepository,
+                            TicketInventoryService ticketInventoryService){
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
+        this.ticketInventoryService = ticketInventoryService;
     }
     @Value("${nexevent.order.expired-time-order-pending}")
     private int expireTime;
@@ -48,16 +52,7 @@ public class OrderCleanupTask {
         }
         // Lấy tất cả Loại vé trong Đơn đặt hàng ra
         List<OrderItem> allExpiredItems = orderItemRepository.findByOrdersWithTicketType(expiredOrders);
-        for (OrderItem orderItem : allExpiredItems){
-            // Xét từng Loại vé
-            TicketType ticketType = orderItem.getTicketType();
-            int currentSold = ticketType.getSoldQuantity() == null ? 0 : ticketType.getSoldQuantity();
-            // Trả lại số lượng đã bán cho Loại vé
-            ticketType.setSoldQuantity(currentSold - orderItem.getQuantity());
-            // Nếu loại vé đó SOLD_OUT thì chuyển lại thành AVAILABLE
-            if (ticketType.getStatus() == StatusTicketType.SOLD_OUT){
-                ticketType.setStatus(StatusTicketType.AVAILABLE);
-            }
-            log.info("[ORDER CLEANUP] Cleanup complete! Tickets successfully restored to inventory.");        }
-    }
+        ticketInventoryService.restockTicketTypes(allExpiredItems);
+
+        log.info("[ORDER CLEANUP] Cleanup complete! Tickets successfully restored to inventory.");        }
 }

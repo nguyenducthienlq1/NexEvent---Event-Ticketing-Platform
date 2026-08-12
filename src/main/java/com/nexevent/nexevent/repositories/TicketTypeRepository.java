@@ -22,10 +22,11 @@ public interface TicketTypeRepository extends JpaRepository<TicketType, Long> {
     List<TicketType> findByEventId(Long eventId);
     Page<TicketType> findByEventId(Long eventId, Pageable pageable);
 
-    @Query("SELECT t FROM TicketType t JOIN FETCH t.event WHERE t.id IN :ids")
-    List<TicketType> findTicketsWithEventByIds(@Param("ids") Set<Long> ids);
-
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT t FROM TicketType t JOIN FETCH t.event WHERE t.id = :id")
     Optional<TicketType> findByIdWithLock(@Param("id") Long id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select t from TicketType t where t.id = :id")
+    Optional<TicketType> findByIdForUpdate(@Param("id") Long id);
 }
