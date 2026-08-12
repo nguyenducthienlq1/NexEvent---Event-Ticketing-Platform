@@ -160,15 +160,27 @@ public class OrderService {
             redisTemplate.delete(lockKey);
         }
     }
-
-
+    @Transactional
     public void cancelOrder(Long id) {
-        Optional<Order> order = orderRepository.findById(id);
-        if (!order.isPresent()) {
-            throw new IdInvalidException("Order with id '" + id + "' does not exist!");
+        Order order = orderRepository.findById(id)
+                .orElseThrow(() -> new IdInvalidException("Order with id '" + id + "' does not exist!"));
+
+        if (order.getStatus() == OrderStatus.CANCELLED) {
+            throw new IdInvalidException("Order with id '" + id + "' is already cancelled!");
         }
-        order.get().setStatus(OrderStatus.CANCELLED);
-        orderRepository.save(order.get());
+        order.setStatus(OrderStatus.CANCELLED);
+        List<OrderItem> orderItems = orderItemRepository.findByOrderIdWithTicketType(id);
+        for (OrderItem orderItem : orderItems) {
+            TicketType ticketType = orderItem.getTicketType();
+            int currentSold = ticketType.getSoldQuantity() == null ? 0 : ticketType.getSoldQuantity();
+            // Trả lại số lượng đã bán cho Loại vé
+            ticketType.setSoldQuantity(currentSold - orderItem.getQuantity());
+            // Nếu loại vé đó SOLD_OUT thì chuyển lại thành AVAILABLE
+            if (ticketType.getStatus() == StatusTicketType.SOLD_OUT){
+                ticketType.setStatus(StatusTicketType.AVAILABLE);
+            }
+        }
+        orderRepository.save(order);
     }
     @Transactional
     public ResOrderPaidDTO processPayment(Long idOrder){

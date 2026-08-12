@@ -17,4 +17,7 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Long> {
 
     @Query("select oi from OrderItem oi where oi.order.id = :idOrder")
     List<OrderItem> findByOrderId(@Param("idOrder")Long idOrder);
+
+    @Query("select oi from OrderItem oi join fetch oi.ticketType where oi.order.id = :idOrder")
+    List<OrderItem> findByOrderIdWithTicketType(@Param("idOrder") Long idOrder);
 }
