@@ -1,6 +1,8 @@
 package com.nexevent.nexevent.services;
 
+import com.nexevent.nexevent.configs.rabbitmq.producer.RabbitMQProducer;
 import com.nexevent.nexevent.domains.dto.request.ChangePasswordDTO;
+import com.nexevent.nexevent.domains.dto.request.OtpEmailMessage;
 import com.nexevent.nexevent.domains.dto.request.RegisterDTO;
 import com.nexevent.nexevent.domains.dto.request.ResetPasswordReqDTO;
 import com.nexevent.nexevent.domains.entities.User;
@@ -24,21 +26,29 @@ import java.util.concurrent.TimeUnit;
 @Service
 public class UserService {
 
+    private static final String REDIS_OTP_PREFIX = "reset_pw:otp:";
+    private static final String REDIS_ATTEMPTS_PREFIX = "reset_pw:attempts:";
+
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final RedisTemplate<String, String> redisTemplate;
-    private final EmailService emailService;
+    private final RabbitMQProducer rabbitMQProducer;
 
     public  UserService( UserRepository userRepository,
                         PasswordEncoder passwordEncoder,
                          RedisTemplate<String, String> redisTemplate,
-                         EmailService emailService){
+                         RabbitMQProducer rabbitMQProducer){
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.redisTemplate = redisTemplate;
-        this.emailService = emailService;
-
+        this.rabbitMQProducer = rabbitMQProducer;
     }
+
+    @Value("${nexevent.order.expired-time-reset-password}")
+    private int OTP_EXPIRATION_MINUTES;
+    @Value("${nexevent.order.number-of-entry}")
+    private int MAX_OTP_ATTEMPTS;
+
     public Optional<User> getUserByEmail(String email) {
         return userRepository.findByEmail(email);
     }
@@ -60,39 +70,42 @@ public class UserService {
         return user;
     }
     public boolean changePassword(ChangePasswordDTO changePasswordDTO, String email) {
-        Optional<User> userOpt = userRepository.findByEmail(email);
-        if (userOpt.isEmpty()) {
+        User user = userRepository.findByEmail(email).orElse(null);
+        if (user == null) {
             return false;
         }
-        User user = userOpt.get();
-        if (passwordEncoder.matches(changePasswordDTO.getOldPassword(), user.getPassword())) {
-            if (changePasswordDTO.getNewPassword().equals(changePasswordDTO.getConfirmPassword())) {
-                user.setPassword(passwordEncoder.encode(changePasswordDTO.getNewPassword()));
-                userRepository.save(user);
-                return true;
-            }
-            else{
-                return false;
-            }
+
+        if (!passwordEncoder.matches(changePasswordDTO.getOldPassword(), user.getPassword())) {
+            return false;
         }
-        return false;
+
+        if (!changePasswordDTO.getNewPassword().equals(changePasswordDTO.getConfirmPassword())) {
+            return false;
+        }
+
+        user.setPassword(passwordEncoder.encode(changePasswordDTO.getNewPassword()));
+        userRepository.save(user);
+        return true;
     }
-    @Value("${nexevent.order.expired-time-reset-password}")
-    private int OTP_EXPIRATION_MINUTES;
-    @Value("${nexevent.order.number-of-entry}")
-    private int MAX_OTP_ATTEMPTS;
+
 
     public void processForgotPassword(String email) {
         userRepository.findByEmail(email)
                 .orElseThrow(() -> new IdInvalidException("Couldn't find User with this Email!"));
-        String otp = String.format("%06d", new SecureRandom().nextInt(999999));
+        String otp = String.valueOf(100000 + new SecureRandom().nextInt(900000));
 
-        String otpKey = "reset_pw:otp:" + email;
-        String attemptKey = "reset_pw:attempts:" + email;
+        String otpKey = getOtpKey(email);
+        String attemptKey = getAttemptKey(email);
+
         redisTemplate.opsForValue().set(otpKey, otp, OTP_EXPIRATION_MINUTES, TimeUnit.MINUTES);
         redisTemplate.opsForValue().set(attemptKey, "0", OTP_EXPIRATION_MINUTES, TimeUnit.MINUTES);
 
-        emailService.sendOtpEmail(email, otp);
+        rabbitMQProducer.sendOtpEmailMessage(
+                OtpEmailMessage.builder()
+                        .email(email)
+                        .otp(otp)
+                        .build()
+        );
     }
 
     @Transactional
@@ -103,8 +116,8 @@ public class UserService {
         }
 
         String email = dto.getEmail();
-        String otpKey = "reset_pw:otp:" + email;
-        String attemptKey = "reset_pw:attempts:" + email;
+        String otpKey = getOtpKey(email);
+        String attemptKey = getAttemptKey(email);
 
         // 2. Lấy OTP từ Redis
         String savedOtp = redisTemplate.opsForValue().get(otpKey);
@@ -132,9 +145,21 @@ public class UserService {
         userRepository.save(user);
 
         // 6. Xóa OTP khỏi Redis
-        redisTemplate.delete(otpKey);
-        redisTemplate.delete(attemptKey);
+
+        clearRedisOtp(email);
     }
 
+    private String getOtpKey(String email) {
+        return REDIS_OTP_PREFIX + email;
+    }
+
+    private String getAttemptKey(String email) {
+        return REDIS_ATTEMPTS_PREFIX + email;
+    }
+
+    private void clearRedisOtp(String email) {
+        redisTemplate.delete(getOtpKey(email));
+        redisTemplate.delete(getAttemptKey(email));
+    }
 
 }
