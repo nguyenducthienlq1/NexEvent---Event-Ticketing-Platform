@@ -1,25 +1,33 @@
 package com.nexevent.nexevent.services;
 
 import com.nexevent.nexevent.configs.rabbitmq.producer.RabbitMQProducer;
-import com.nexevent.nexevent.domains.dto.request.ChangePasswordDTO;
-import com.nexevent.nexevent.domains.dto.request.OtpEmailMessage;
-import com.nexevent.nexevent.domains.dto.request.RegisterDTO;
-import com.nexevent.nexevent.domains.dto.request.ResetPasswordReqDTO;
+import com.nexevent.nexevent.domains.dto.request.*;
+import com.nexevent.nexevent.domains.dto.response.AuthResultDTO;
 import com.nexevent.nexevent.domains.entities.User;
 import com.nexevent.nexevent.domains.enums.Role;
 import com.nexevent.nexevent.repositories.UserRepository;
 
+import com.nexevent.nexevent.utils.SecurityUtil;
 import com.nexevent.nexevent.utils.exception.IdInvalidException;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.RedisTemplate;
 
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.config.annotation.authentication.builders.AuthenticationManagerBuilder;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 
 import java.security.SecureRandom;
+import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
@@ -33,15 +41,21 @@ public class UserService {
     private final PasswordEncoder passwordEncoder;
     private final RedisTemplate<String, String> redisTemplate;
     private final RabbitMQProducer rabbitMQProducer;
+    private final AuthenticationManagerBuilder authenticationManagerBuilder;
+    private final SecurityUtil securityUtil;
 
     public  UserService( UserRepository userRepository,
                         PasswordEncoder passwordEncoder,
                          RedisTemplate<String, String> redisTemplate,
-                         RabbitMQProducer rabbitMQProducer){
+                         RabbitMQProducer rabbitMQProducer,
+                         AuthenticationManagerBuilder authenticationManagerBuilder,
+                         SecurityUtil securityUtil){
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.redisTemplate = redisTemplate;
         this.rabbitMQProducer = rabbitMQProducer;
+        this.authenticationManagerBuilder = authenticationManagerBuilder;
+        this.securityUtil = securityUtil;
     }
 
     @Value("${nexevent.order.expired-time-reset-password}")
@@ -69,6 +83,80 @@ public class UserService {
         this.userRepository.save(user);
         return user;
     }
+
+    public AuthResultDTO processLogin(LoginDTO loginDTO) throws IdInvalidException {
+        try {
+            User user = userRepository.findByEmail(loginDTO.getEmail())
+                    .orElseThrow(() -> new IdInvalidException("Email hoặc mật khẩu không chính xác!"));
+
+            if (!user.isActive()) {
+                throw new IdInvalidException("Tài khoản chưa được kích hoạt. Vui lòng nhờ Admin kích hoạt lại");
+            }
+
+            UsernamePasswordAuthenticationToken authenticationToken =
+                    new UsernamePasswordAuthenticationToken(loginDTO.getEmail(), loginDTO.getPassword());
+            Authentication authentication = authenticationManagerBuilder.getObject().authenticate(authenticationToken);
+
+            SecurityContextHolder.getContext().setAuthentication(authentication);
+
+            ResLoginDTO res = new ResLoginDTO();
+            res.setUserLogin(new ResLoginDTO.UserLogin(user.getId(), user.getEmail(), user.getFullname()));
+
+            String accessToken = this.securityUtil.createToken(authentication, res);
+            res.setAccessToken(accessToken);
+
+            String refreshToken = this.securityUtil.createRefreshToken(user.getEmail(), res);
+
+            return AuthResultDTO.builder()
+                    .loginResponse(res)
+                    .refreshToken(refreshToken)
+                    .build();
+
+        } catch (BadCredentialsException e) {
+            throw new IdInvalidException("Email hoặc mật khẩu không chính xác!");
+        }
+    }
+
+    public AuthResultDTO processRefreshToken(String refreshToken) throws IdInvalidException {
+        if (refreshToken == null || refreshToken.trim().isEmpty()) {
+            throw new IdInvalidException("Không tìm thấy Refresh Token trong Cookie. Vui lòng đăng nhập lại!");
+        }
+
+        try {
+            Jwt decodedToken = securityUtil.checkValidRefreshToken(refreshToken);
+            String email = decodedToken.getSubject();
+            User user = userRepository.findByEmail(email)
+                    .orElseThrow(() -> new IdInvalidException("Tài khoản không tồn tại!"));
+
+            if (!user.isActive()) {
+                throw new IdInvalidException("Tài khoản đã bị khóa!");
+            }
+
+            List<SimpleGrantedAuthority> authorities = Collections.singletonList(
+                    new SimpleGrantedAuthority(user.getRole().name())
+            );
+            Authentication authentication = new UsernamePasswordAuthenticationToken(email, null, authorities);
+
+            ResLoginDTO res = new ResLoginDTO();
+            res.setUserLogin(new ResLoginDTO.UserLogin(user.getId(), user.getEmail(), user.getFullname()));
+
+            String newAccessToken = this.securityUtil.createToken(authentication, res);
+            res.setAccessToken(newAccessToken);
+
+            String newRefreshToken = this.securityUtil.createRefreshToken(user.getEmail(), res);
+
+            return AuthResultDTO.builder()
+                    .loginResponse(res)
+                    .refreshToken(newRefreshToken)
+                    .build();
+
+        } catch (IdInvalidException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IdInvalidException("Refresh Token không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại!");
+        }
+    }
+
     public boolean changePassword(ChangePasswordDTO changePasswordDTO, String email) {
         User user = userRepository.findByEmail(email).orElse(null);
         if (user == null) {

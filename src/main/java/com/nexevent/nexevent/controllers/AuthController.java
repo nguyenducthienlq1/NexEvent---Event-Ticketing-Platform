@@ -2,6 +2,7 @@ package com.nexevent.nexevent.controllers;
 
 
 import com.nexevent.nexevent.domains.dto.request.*;
+import com.nexevent.nexevent.domains.dto.response.AuthResultDTO;
 import com.nexevent.nexevent.domains.entities.User;
 import com.nexevent.nexevent.services.UserService;
 import com.nexevent.nexevent.utils.ApiMessage;
@@ -33,21 +34,16 @@ import java.util.List;
 @RequestMapping("${nexevent.api-prefix}/auth")
 public class AuthController {
     private final UserService userService;
-    private final AuthenticationManagerBuilder authenticationManagerBuilder;
     private final SecurityUtil securityUtil;
     public AuthController(UserService userService,
-                          AuthenticationManagerBuilder authenticationManagerBuilder,
                           SecurityUtil securityUtil) {
         this.userService = userService;
-        this.authenticationManagerBuilder = authenticationManagerBuilder;
         this.securityUtil = securityUtil;
     }
+
     public static final String REFRESH_TOKEN_COOKIE_NAME = "refresh_token";
     @Value("${refresh_token_endpoint}")
     public String REFRESH_TOKEN_ENDPOINT;
-
-    @Value("${jwt.refresh-token-validity-in-seconds}")
-    private long refreshTokenExpiration;
 
     @PostMapping("/register")
     @Operation(summary = "Register a new user", description = "Creates a new user account and sends a verification email to the provided address.")
@@ -74,46 +70,12 @@ public class AuthController {
             @ApiResponse(responseCode = "401", description = "Invalid credentials")
     })
     public ResponseEntity<ResLoginDTO> login(@Valid @RequestBody LoginDTO loginDTO) throws IdInvalidException {
-        try {
-            User user = (userService.getUserByEmail(loginDTO.getEmail()))
-                    .orElseThrow(() -> new IdInvalidException("Email hoặc mật khẩu không chính xác!"));
-            if (!user.isActive()){
-                throw new IdInvalidException("Tài khoản chưa được kích hoạt. Vui lòng nhờ Admin kích hoạt lại");
-            }
+        AuthResultDTO authResult = userService.processLogin(loginDTO);
+        ResponseCookie cookie = securityUtil.createRefreshTokenCookie(authResult.getRefreshToken());
 
-            UsernamePasswordAuthenticationToken authenticationToken =
-                    new UsernamePasswordAuthenticationToken(loginDTO.getEmail(), loginDTO.getPassword());
-            Authentication authentication = authenticationManagerBuilder.getObject().authenticate(authenticationToken);
-
-
-            SecurityContextHolder.getContext().setAuthentication(authentication);
-
-            var res = new ResLoginDTO();
-
-
-            res.setUserLogin(new ResLoginDTO.UserLogin(user.getId(), user.getEmail(), user.getFullname()));
-
-            String accessToken = this.securityUtil.createToken(authentication, res);
-            res.setAccessToken(accessToken);
-
-
-            String refreshToken = this.securityUtil.createRefreshToken(user.getEmail(), res);
-
-            ResponseCookie resCookies = ResponseCookie
-                    .from(REFRESH_TOKEN_COOKIE_NAME, refreshToken)
-                    .httpOnly(true)
-                    .secure(true)
-                    .path(REFRESH_TOKEN_ENDPOINT)
-                    .maxAge(Duration.ofSeconds(refreshTokenExpiration))
-                    .build();
-
-            return ResponseEntity.ok()
-                    .header(HttpHeaders.SET_COOKIE, resCookies.toString())
-                    .body(res);
-
-        } catch (BadCredentialsException e) {
-            throw new IdInvalidException("Email hoặc mật khẩu không chính xác!");
-        }
+        return ResponseEntity.ok()
+                .header(HttpHeaders.SET_COOKIE, cookie.toString())
+                .body(authResult.getLoginResponse());
     }
     @PostMapping("/password/change")
     @ApiMessage("Đổi mật khẩu thành công")
@@ -139,47 +101,12 @@ public class AuthController {
     })
     public ResponseEntity<ResLoginDTO> refreshToken(
             @CookieValue(name = REFRESH_TOKEN_COOKIE_NAME, defaultValue = "") String refreshToken) throws IdInvalidException {
-        if (refreshToken.isEmpty()) {
-            throw new IdInvalidException("Không tìm thấy Refresh Token trong Cookie. Vui lòng đăng nhập lại!");
-        }
+        AuthResultDTO authResult = userService.processRefreshToken(refreshToken);
+        ResponseCookie cookie = securityUtil.createRefreshTokenCookie(authResult.getRefreshToken());
 
-        try {
-            Jwt decodedToken = securityUtil.checkValidRefreshToken(refreshToken);
-            String email = decodedToken.getSubject();
-            User user = userService.getUserByEmail(email)
-                    .orElseThrow(() -> new IdInvalidException("Tài khoản không tồn tại!"));
-
-            if (!user.isActive()){
-                throw new IdInvalidException("Tài khoản đã bị khóa!");
-            }
-            List<SimpleGrantedAuthority> authorities = Collections.singletonList(
-                    new SimpleGrantedAuthority(user.getRole().name())
-            );
-            Authentication authentication = new UsernamePasswordAuthenticationToken(email, null, authorities);
-
-            var res = new ResLoginDTO();
-            res.setUserLogin(new ResLoginDTO.UserLogin(user.getId(), user.getEmail(), user.getFullname()));
-
-            String newAccessToken = this.securityUtil.createToken(authentication, res);
-            res.setAccessToken(newAccessToken);
-
-            String newRefreshToken = this.securityUtil.createRefreshToken(user.getEmail(), res);
-
-            ResponseCookie resCookies = ResponseCookie
-                    .from(REFRESH_TOKEN_COOKIE_NAME, newRefreshToken)
-                    .httpOnly(true)
-                    .secure(true)
-                    .path(REFRESH_TOKEN_ENDPOINT)
-                    .maxAge(Duration.ofSeconds(refreshTokenExpiration))
-                    .build();
-
-            return ResponseEntity.ok()
-                    .header(HttpHeaders.SET_COOKIE, resCookies.toString())
-                    .body(res);
-
-        } catch (Exception e) {
-            throw new IdInvalidException("Refresh Token không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại!");
-        }
+        return ResponseEntity.ok()
+                .header(HttpHeaders.SET_COOKIE, cookie.toString())
+                .body(authResult.getLoginResponse());
     }
     @PostMapping("/password/forgot-password")
     @ApiMessage("Yêu cầu gửi OTP thành công")

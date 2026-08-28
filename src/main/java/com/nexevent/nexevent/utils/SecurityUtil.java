@@ -3,6 +3,7 @@ package com.nexevent.nexevent.utils;
 import com.nexevent.nexevent.domains.dto.request.ResLoginDTO;
 import com.nimbusds.jose.util.Base64;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.ResponseCookie;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
@@ -12,6 +13,7 @@ import org.springframework.security.core.GrantedAuthority;
 
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -34,6 +36,13 @@ public class SecurityUtil {
 
     @Value("${jwt.refresh-token-validity-in-seconds}")
     private long refreshTokenExpiration;
+
+    public static final String REFRESH_TOKEN_COOKIE_NAME = "refresh_token";
+    @Value("${refresh_token_endpoint}")
+    public String REFRESH_TOKEN_ENDPOINT;
+
+//    @Value("${jwt.refresh-token-validity-in-seconds}")
+//    private long refreshTokenExpiration;
 
     private SecretKey getSecretKey() {
         byte[] keyBytes = Base64.from(jwtKey).decode();
@@ -106,5 +115,14 @@ public class SecurityUtil {
             return null;
         }
         return authentication.getName();
+    }
+    public ResponseCookie createRefreshTokenCookie(String refreshToken) {
+        return ResponseCookie
+                .from(REFRESH_TOKEN_COOKIE_NAME, refreshToken)
+                .httpOnly(true)
+                .secure(true)
+                .path(REFRESH_TOKEN_ENDPOINT)
+                .maxAge(Duration.ofSeconds(refreshTokenExpiration))
+                .build();
     }
 }
