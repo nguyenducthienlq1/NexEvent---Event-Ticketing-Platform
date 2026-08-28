@@ -22,7 +22,7 @@ import java.util.stream.Collectors;
 @Service
 public class SecurityUtil {
     private final JwtEncoder jwtEncoder;
-    public SecurityUtil(final JwtEncoder jwtEncoder) {
+    public SecurityUtil(JwtEncoder jwtEncoder) {
         this.jwtEncoder = jwtEncoder;
     }
 
@@ -41,8 +41,6 @@ public class SecurityUtil {
     @Value("${refresh_token_endpoint}")
     public String REFRESH_TOKEN_ENDPOINT;
 
-//    @Value("${jwt.refresh-token-validity-in-seconds}")
-//    private long refreshTokenExpiration;
 
     private SecretKey getSecretKey() {
         byte[] keyBytes = Base64.from(jwtKey).decode();
@@ -123,6 +121,16 @@ public class SecurityUtil {
                 .secure(true)
                 .path(REFRESH_TOKEN_ENDPOINT)
                 .maxAge(Duration.ofSeconds(refreshTokenExpiration))
+                .build();
+    }
+    public ResponseCookie deleteRefreshTokenCookie() {
+        return ResponseCookie
+                .from(REFRESH_TOKEN_COOKIE_NAME, "")
+                .httpOnly(true)
+                .secure(true)
+                .path(REFRESH_TOKEN_ENDPOINT)
+                .maxAge(0) // maxAge = 0 yêu cầu browser xóa cookie ngay lập tức
+                .sameSite("Strict")
                 .build();
     }
 }

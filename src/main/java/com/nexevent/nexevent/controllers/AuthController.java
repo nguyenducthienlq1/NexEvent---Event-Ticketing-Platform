@@ -52,7 +52,7 @@ public class AuthController {
             @ApiResponse(responseCode = "400", description = "Invalid input or email already exists")
     })
     @ApiMessage("Tạo tài khoản thành công")
-    public ResponseEntity<User> register(@Valid @RequestBody RegisterDTO registerDTO) throws IdInvalidException {
+    public ResponseEntity<User> register(@Valid @RequestBody RegisterDTO registerDTO) {
 
         if(userService.existsByEmail(registerDTO.getEmail())){
             throw new IdInvalidException("User has been exists!");
@@ -69,13 +69,34 @@ public class AuthController {
             @ApiResponse(responseCode = "400", description = "Account not activated or blocked"),
             @ApiResponse(responseCode = "401", description = "Invalid credentials")
     })
-    public ResponseEntity<ResLoginDTO> login(@Valid @RequestBody LoginDTO loginDTO) throws IdInvalidException {
+    public ResponseEntity<ResLoginDTO> login(@Valid @RequestBody LoginDTO loginDTO) {
         AuthResultDTO authResult = userService.processLogin(loginDTO);
         ResponseCookie cookie = securityUtil.createRefreshTokenCookie(authResult.getRefreshToken());
 
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, cookie.toString())
                 .body(authResult.getLoginResponse());
+    }
+    @PostMapping("/logout")
+    @ApiMessage("Đăng xuất tài khoản")
+    @Operation(summary = "Log out", description = "Log out the user. Delete access & fresh token")
+    @ApiResponses(value = {
+            @ApiResponse(responseCode = "200", description = "Logout successful"),
+            @ApiResponse(responseCode = "401", description = "Unauthorized")
+    })
+    public ResponseEntity<Void> logout(
+            @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false) String authHeader,
+            @CookieValue(name = REFRESH_TOKEN_COOKIE_NAME, defaultValue = "") String refreshToken) throws IdInvalidException {
+
+        // 1. Xử lý logic blacklist access token
+        userService.processLogout(authHeader);
+
+        // 2. Tạo cookie maxAge = 0 để xóa cookie ở client
+        ResponseCookie deleteCookie = securityUtil.deleteRefreshTokenCookie();
+
+        return ResponseEntity.ok()
+                .header(HttpHeaders.SET_COOKIE, deleteCookie.toString())
+                .build();
     }
     @PostMapping("/password/change")
     @ApiMessage("Đổi mật khẩu thành công")
@@ -100,7 +121,7 @@ public class AuthController {
             @ApiResponse(responseCode = "400", description = "Token không hợp lệ hoặc đã hết hạn")
     })
     public ResponseEntity<ResLoginDTO> refreshToken(
-            @CookieValue(name = REFRESH_TOKEN_COOKIE_NAME, defaultValue = "") String refreshToken) throws IdInvalidException {
+            @CookieValue(name = REFRESH_TOKEN_COOKIE_NAME, defaultValue = "") String refreshToken) {
         AuthResultDTO authResult = userService.processRefreshToken(refreshToken);
         ResponseCookie cookie = securityUtil.createRefreshTokenCookie(authResult.getRefreshToken());
 
@@ -115,7 +136,7 @@ public class AuthController {
             @ApiResponse(responseCode = "200", description = "Mã OTP đã được gửi thành công"),
             @ApiResponse(responseCode = "400", description = "Email không hợp lệ hoặc không tồn tại trong hệ thống")
     })
-    public ResponseEntity<String> forgotPassword(@Valid @RequestBody ForgotPasswordReqDTO dto) throws IdInvalidException {
+    public ResponseEntity<String> forgotPassword(@Valid @RequestBody ForgotPasswordReqDTO dto) {
         userService.processForgotPassword(dto.getEmail());
         return ResponseEntity.ok().body("Mã OTP đã được gửi đến email của bạn.");
     }
@@ -127,7 +148,7 @@ public class AuthController {
             @ApiResponse(responseCode = "200", description = "Mật khẩu được đổi thành công"),
             @ApiResponse(responseCode = "400", description = "OTP sai, hết hạn, hoặc nhập sai quá nhiều lần")
     })
-    public ResponseEntity<String> resetPassword(@Valid @RequestBody ResetPasswordReqDTO dto) throws IdInvalidException {
+    public ResponseEntity<String> resetPassword(@Valid @RequestBody ResetPasswordReqDTO dto) {
         userService.processResetPassword(dto);
         return ResponseEntity.ok().body("Đặt lại mật khẩu thành công! Vui lòng đăng nhập lại.");
     }

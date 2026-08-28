@@ -12,6 +12,7 @@ import io.swagger.v3.oas.models.security.SecurityScheme;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -19,10 +20,11 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.oauth2.jwt.JwtDecoder;
-import org.springframework.security.oauth2.jwt.JwtEncoder;
-import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
-import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2Error;
+import org.springframework.security.oauth2.core.OAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
+import org.springframework.security.oauth2.jwt.*;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.oauth2.server.resource.web.BearerTokenAuthenticationEntryPoint;
@@ -34,12 +36,18 @@ import javax.crypto.spec.SecretKeySpec;
 @Configuration
 @EnableMethodSecurity
 public class SecurityConfig {
+
+    private static final String REDIS_BLACKLIST_PREFIX = "blacklist:access_token:";
+
     private final CustomAuthenticationEntryPoint customAuthenticationEntryPoint;
     private final CustomAccessDeniedHandler accessDeniedHandler;
+    private final RedisTemplate<String, String> redisTemplate;
     public SecurityConfig(CustomAuthenticationEntryPoint customAuthenticationEntryPoint,
-                          CustomAccessDeniedHandler accessDeniedHandler) {
+                          CustomAccessDeniedHandler accessDeniedHandler,
+                          RedisTemplate<String, String> redisTemplate) {
         this.customAuthenticationEntryPoint = customAuthenticationEntryPoint;
         this.accessDeniedHandler = accessDeniedHandler;
+        this.redisTemplate = redisTemplate;
     }
     @Bean
     public PasswordEncoder passwordEncoder() {
@@ -68,9 +76,26 @@ public class SecurityConfig {
     }
     @Bean
     public JwtDecoder jwtDecoder() {
-        return NimbusJwtDecoder.withSecretKey(getSecretKey())
+        NimbusJwtDecoder jwtDecoder = NimbusJwtDecoder.withSecretKey(getSecretKey())
                 .macAlgorithm(SecurityUtil.JWT_ALGORITHM)
                 .build();
+
+        // 2. Định nghĩa rule check Redis trực tiếp
+        OAuth2TokenValidator<Jwt> blacklistValidator = token -> {
+            String blacklistKey = REDIS_BLACKLIST_PREFIX + token.getTokenValue();
+
+            if (Boolean.TRUE.equals(redisTemplate.hasKey(blacklistKey))) {
+                OAuth2Error error = new OAuth2Error("invalid_token", "Token đã bị vô hiệu hóa do logout!", null);
+                return OAuth2TokenValidatorResult.failure(error);
+            }
+            return OAuth2TokenValidatorResult.success();
+        };
+
+        // 3. Gắn rule này kết hợp với các validator mặc định (check hết hạn, chữ ký...)
+        OAuth2TokenValidator<Jwt> defaultValidator = JwtValidators.createDefault();
+        jwtDecoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(defaultValidator, blacklistValidator));
+
+        return jwtDecoder;
     }
 
     @Bean

@@ -26,6 +26,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 
 import java.security.SecureRandom;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -36,6 +38,7 @@ public class UserService {
 
     private static final String REDIS_OTP_PREFIX = "reset_pw:otp:";
     private static final String REDIS_ATTEMPTS_PREFIX = "reset_pw:attempts:";
+    private static final String REDIS_BLACKLIST_PREFIX = "blacklist:access_token:";
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
@@ -154,6 +157,34 @@ public class UserService {
             throw e;
         } catch (Exception e) {
             throw new IdInvalidException("Refresh Token không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại!");
+        }
+    }
+
+    public void processLogout(String authHeader){
+        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+            throw new IdInvalidException("Access Token không hợp lệ hoặc thiếu Authorization Header!");
+        }
+        String accessToken = authHeader.substring(7);
+
+        try {
+            // 2. Decode token để lấy thời gian hết hạn (ExpiresAt)
+            // Lưu ý: dùng hàm checkValidToken/decode từ securityUtil hiện có của bạn
+            Jwt jwt = securityUtil.checkValidRefreshToken(accessToken);
+            Instant expiresAt = jwt.getExpiresAt();
+
+            if (expiresAt != null) {
+                long remainingSeconds = Duration.between(Instant.now(), expiresAt).getSeconds();
+
+                if (remainingSeconds > 0) {
+                    String blacklistKey = REDIS_BLACKLIST_PREFIX + accessToken;
+                    redisTemplate.opsForValue().set(blacklistKey, "revoked", remainingSeconds, TimeUnit.SECONDS);
+                }
+            }
+
+            SecurityContextHolder.clearContext();
+
+        } catch (Exception e) {
+            throw new IdInvalidException("Token không hợp lệ hoặc đã hết hạn!");
         }
     }
 
